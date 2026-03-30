@@ -1,10 +1,13 @@
 import os
+import tempfile
 import pandas as pd
 import logging
 from fastapi import UploadFile, HTTPException
 from services.session_manager import get_session, UPLOAD_DIR
 
 logger = logging.getLogger(__name__)
+
+MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10 MB
 
 
 def sanitize_table_name(filename: str) -> str:
@@ -20,7 +23,7 @@ def sanitize_table_name(filename: str) -> str:
 async def ingest_csv(session_id: str, file: UploadFile) -> dict:
     logger.info(f"Starting CSV ingestion for session {session_id}, file: {file.filename}")
 
-    if not file.filename.endswith(".csv"):
+    if not file.filename.lower().endswith(".csv"):
         logger.warning(f"Rejected non-CSV file: {file.filename}")
         raise HTTPException(status_code=400, detail="Only CSV files are supported.")
 
@@ -32,6 +35,10 @@ async def ingest_csv(session_id: str, file: UploadFile) -> dict:
     file_path = os.path.join(UPLOAD_DIR, f"{session_id}_{table_name}.csv")
 
     contents = await file.read()
+    if len(contents) > MAX_UPLOAD_SIZE:
+        logger.warning(f"Rejected oversized file: {file.filename} ({len(contents)} bytes)")
+        raise HTTPException(status_code=413, detail="CSV file is too large. Maximum size is 10 MB.")
+
     with open(file_path, "wb") as f:
         f.write(contents)
 
@@ -90,7 +97,7 @@ def get_schema_context(session_id: str) -> str:
 
     if not tables:
         logger.warning(f"No tables found for session {session_id}")
-        raise HTTPException(status_code=400, detail="No datasets uploaded yet.")
+        raise HTTPException(status_code=400, detail="Please upload a CSV file first before querying your data.")
 
     schema_lines = []
     schema_lines.append("Available tables and columns:")
@@ -104,10 +111,3 @@ def get_schema_context(session_id: str) -> str:
     logger.debug(f"Schema context built for session {session_id}: {list(tables.keys())}")
     logger.debug(f"Full schema context: {schema}")
     return schema
-
-    schema_lines = []
-    for table, cols in tables.items():
-        col_str = ", ".join(cols)
-        schema_lines.append(f"- {table}({col_str})")
-
-    return "\n".join(schema_lines)

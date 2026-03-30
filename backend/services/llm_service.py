@@ -7,6 +7,22 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 
+class UnsupportedQueryError(Exception):
+    """Raised when the LLM determines the question cannot be answered from the available data."""
+    pass
+
+
+# Module-level client — reused across calls
+_openai_client: OpenAI | None = None
+
+
+def _get_client() -> OpenAI:
+    global _openai_client
+    if _openai_client is None:
+        _openai_client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    return _openai_client
+
+
 SYSTEM_PROMPT_TEMPLATE = """You are a SQL expert. The user has uploaded CSV data into DuckDB with the following tables:
 
 {schema}
@@ -25,11 +41,30 @@ CRITICAL RULES:
 
 
 def extract_sql(raw: str) -> str:
-    """Strip any markdown fences if GPT adds them."""
+    """Strip markdown fences and trailing semicolons that GPT sometimes adds."""
     raw = raw.strip()
     # Remove ```sql ... ``` or ``` ... ```
     raw = re.sub(r"```(?:sql)?", "", raw, flags=re.IGNORECASE).replace("```", "")
-    return raw.strip()
+    # Strip trailing semicolons — DuckDB execute() doesn't need them and the validator rejects them
+    raw = raw.strip().rstrip(";").strip()
+    return raw
+
+
+BLOCKED_KEYWORDS = [
+    r'\bDROP\b', r'\bDELETE\b', r'\bINSERT\b', r'\bUPDATE\b',
+    r'\bALTER\b', r'\bCREATE\b', r'\bTRUNCATE\b', r'\bEXEC\b',
+    r'\bATTACH\b', r'\bDETACH\b', r'\bPRAGMA\b', r'\bEXECUTE\b',
+    r'\bCALL\b', r'\bMERGE\b', r'\bUPSERT\b', r'\bVACUUM\b', r'\bCOPY\b'
+]
+
+SQL_RESERVED_KEYWORDS = {
+    'SELECT', 'FROM', 'WHERE', 'GROUP', 'BY', 'HAVING', 'ORDER', 'LIMIT',
+    'ASC', 'DESC', 'AS', 'AND', 'OR', 'NOT', 'IN', 'ON', 'JOIN', 'INNER',
+    'LEFT', 'RIGHT', 'FULL', 'OUTER', 'UNION', 'ALL', 'DISTINCT', 'CASE',
+    'WHEN', 'THEN', 'ELSE', 'END', 'IS', 'NULL', 'LIKE', 'ILIKE', 'BETWEEN',
+    'EXISTS', 'CAST', 'COUNT', 'SUM', 'AVG', 'MIN', 'MAX', 'ROUND', 'DATE',
+    'STRFTIME', 'TRUE', 'FALSE', 'OFFSET', 'WITH'
+}
 
 
 def validate_sql_query(sql: str, schema_context: str, available_tables: dict = None) -> tuple[bool, str]:
@@ -44,18 +79,13 @@ def validate_sql_query(sql: str, schema_context: str, available_tables: dict = N
         return False, "Query must be a SELECT statement."
 
     # Check for dangerous operations (additional safety)
-    dangerous_patterns = [
-        r'\bDROP\b', r'\bDELETE\b', r'\bINSERT\b', r'\bUPDATE\b',
-        r'\bALTER\b', r'\bCREATE\b', r'\bTRUNCATE\b', r'\bEXEC\b'
-    ]
-
-    for pattern in dangerous_patterns:
+    for pattern in BLOCKED_KEYWORDS:
         if re.search(pattern, sql_upper):
             return False, "Query contains disallowed operations."
 
-    # Check for basic syntax issues
-    if ";" in sql and not sql_upper.endswith(";"):
-        return False, "Multiple statements not allowed."
+    # Disallow semicolons entirely to prevent statement chaining
+    if ";" in sql:
+        return False, "Semicolons are not allowed in generated queries."
 
     # Use provided available_tables if given, otherwise parse from schema_context
     if available_tables is not None:
@@ -67,7 +97,7 @@ def validate_sql_query(sql: str, schema_context: str, available_tables: dict = N
 
     logger.debug(f"Available tables for validation: {table_names}")
 
-    # Extract table references from SQL (case-sensitive)
+    # Extract table references from SQL
     from_pattern = r'\bFROM\s+(\w+)'
     join_pattern = r'\bJOIN\s+(\w+)'
     sql_tables = set(re.findall(from_pattern, sql, re.IGNORECASE))
@@ -76,7 +106,7 @@ def validate_sql_query(sql: str, schema_context: str, available_tables: dict = N
     # Check if all referenced tables exist (case-insensitive comparison)
     missing_tables = []
     for sql_table in sql_tables:
-        if not any(sql_table.lower() == avail_table.lower() for avail_table in available_tables):
+        if not any(sql_table.lower() == avail_table.lower() for avail_table in table_names):
             missing_tables.append(sql_table)
 
     if missing_tables:
@@ -89,7 +119,7 @@ def validate_sql_query(sql: str, schema_context: str, available_tables: dict = N
 def natural_language_to_sql(user_query: str, schema_context: str, available_tables: dict = None) -> str:
     logger.info(f"Converting NL to SQL: '{user_query[:100].encode('ascii', 'replace').decode('ascii')}'")
     logger.debug(f"Schema context: {schema_context[:500]}...")
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    client = _get_client()
     system_prompt = SYSTEM_PROMPT_TEMPLATE.format(schema=schema_context)
 
     try:
@@ -111,10 +141,7 @@ def natural_language_to_sql(user_query: str, schema_context: str, available_tabl
 
     if "UNSUPPORTED" in raw_sql.upper():
         logger.warning(f"Query marked as unsupported: {user_query}")
-        raise HTTPException(
-            status_code=422,
-            detail="This question cannot be answered with the uploaded data. Please check your question and try again."
-        )
+        raise UnsupportedQueryError(user_query)
 
     sql = extract_sql(raw_sql)
 
@@ -140,7 +167,7 @@ def generate_insight(user_query: str, sql: str, results: list) -> str:
         return "No data was found for this query."
 
     logger.debug(f"Generating insight for query: {user_query[:50]}...")
-    client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+    client = _get_client()
     try:
         response = client.chat.completions.create(
             model="gpt-4o-mini",

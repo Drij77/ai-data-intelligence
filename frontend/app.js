@@ -1,34 +1,33 @@
 // Configuration
 const API_BASE_URL = 'http://localhost:8000/api';
 let currentSessionId = null;
+let currentChart = null;
 
 // DOM Elements
-const createSessionBtn = document.getElementById('createSessionBtn');
-const deleteSessionBtn = document.getElementById('deleteSessionBtn');
-const sessionStatus = document.getElementById('sessionStatus');
 const uploadArea = document.getElementById('uploadArea');
 const csvInput = document.getElementById('csvInput');
 const uploadStatus = document.getElementById('uploadStatus');
+const uploadInfo = document.getElementById('uploadInfo');
 const queryInput = document.getElementById('queryInput');
 const submitQueryBtn = document.getElementById('submitQueryBtn');
 const queryStatus = document.getElementById('queryStatus');
-const resultsContainer = document.getElementById('resultsContainer');
+const chatMessages = document.getElementById('chatMessages');
 
 // Event Listeners
-createSessionBtn.addEventListener('click', createSession);
-deleteSessionBtn.addEventListener('click', deleteSession);
 uploadArea.addEventListener('click', () => csvInput.click());
 uploadArea.addEventListener('dragover', handleDragOver);
 uploadArea.addEventListener('drop', handleDrop);
 csvInput.addEventListener('change', handleFileSelect);
 submitQueryBtn.addEventListener('click', submitQuery);
+queryInput.addEventListener('keypress', (e) => {
+    if (e.key === 'Enter' && e.ctrlKey) {
+        submitQuery();
+    }
+});
 
-// Session Management
+// Session Management (silent, automatic)
 async function createSession() {
     try {
-        createSessionBtn.disabled = true;
-        sessionStatus.textContent = '⏳ Creating session...';
-        
         const response = await fetch(`${API_BASE_URL}/session`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' }
@@ -38,50 +37,12 @@ async function createSession() {
         
         const data = await response.json();
         currentSessionId = data.session_id;
-        
-        sessionStatus.innerHTML = `✅ Session created: <strong>${currentSessionId}</strong>`;
-        deleteSessionBtn.disabled = false;
-        uploadArea.style.pointerEvents = 'auto';
-        queryInput.disabled = false;
+        console.log('✅ Session created:', currentSessionId);
     } catch (error) {
-        sessionStatus.textContent = `❌ Error: ${error.message}`;
-    } finally {
-        createSessionBtn.disabled = false;
+        console.error('❌ Error initializing session:', error.message);
     }
 }
 
-async function deleteSession() {
-    if (!currentSessionId) {
-        sessionStatus.textContent = '❌ No active session.';
-        return;
-    }
-
-    try {
-        deleteSessionBtn.disabled = true;
-        sessionStatus.textContent = '⏳ Deleting session...';
-        
-        const response = await fetch(`${API_BASE_URL}/session`, {
-            method: 'DELETE',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-Session-ID': currentSessionId
-            }
-        });
-
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        
-        currentSessionId = null;
-        sessionStatus.textContent = '✅ Session deleted.';
-        deleteSessionBtn.disabled = true;
-        uploadArea.style.pointerEvents = 'none';
-        queryInput.disabled = true;
-        resultsContainer.innerHTML = '<p class="empty-state">Results will appear here...</p>';
-    } catch (error) {
-        sessionStatus.textContent = `❌ Error: ${error.message}`;
-    } finally {
-        deleteSessionBtn.disabled = false;
-    }
-}
 
 // File Upload
 function handleDragOver(e) {
@@ -107,17 +68,18 @@ async function handleFileSelect() {
     
     if (!file) {
         uploadStatus.textContent = '';
+        uploadInfo.style.display = 'none';
         return;
     }
 
-    if (!currentSessionId) {
-        uploadStatus.textContent = '❌ Please create a session first.';
+    if (!file.name.toLowerCase().endsWith('.csv')) {
+        uploadStatus.textContent = '❌ Only CSV files are supported.';
         uploadStatus.className = 'upload-status error';
         return;
     }
 
-    if (!file.name.endsWith('.csv')) {
-        uploadStatus.textContent = '❌ Only CSV files are supported.';
+    if (file.size > 10 * 1024 * 1024) {
+        uploadStatus.textContent = '❌ File is too large. Maximum size is 10 MB.';
         uploadStatus.className = 'upload-status error';
         return;
     }
@@ -125,7 +87,7 @@ async function handleFileSelect() {
     try {
         uploadStatus.textContent = '⏳ Uploading...';
         uploadStatus.className = 'upload-status loading';
-        
+
         const formData = new FormData();
         formData.append('file', file);
 
@@ -135,11 +97,32 @@ async function handleFileSelect() {
             body: formData
         });
 
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        if (!response.ok) {
+            const error = await response.json();
+            const msg = Array.isArray(error.detail)
+                ? error.detail.map(e => e.msg).join(', ')
+                : error.detail || `Upload failed`;
+            throw new Error(msg);
+        }
         
         const data = await response.json();
-        uploadStatus.textContent = `✅ File uploaded: ${data.table_name}`;
+        uploadStatus.textContent = `✅ File uploaded successfully`;
         uploadStatus.className = 'upload-status success';
+        
+        // Show upload info
+        uploadInfo.innerHTML = `
+            <div class="upload-info-card">
+                <strong>${data.table_name}</strong><br>
+                📊 ${data.rows} rows | 📁 ${data.columns.length} columns
+            </div>
+        `;
+        uploadInfo.style.display = 'block';
+        
+        // Update session info display (show active table count)
+        updateSessionInfo(data.table_name);
+        
+        // Clear file input
+        csvInput.value = '';
     } catch (error) {
         uploadStatus.textContent = `❌ Upload failed: ${error.message}`;
         uploadStatus.className = 'upload-status error';
@@ -156,17 +139,21 @@ async function submitQuery() {
         return;
     }
 
-    if (!currentSessionId) {
-        queryStatus.textContent = '❌ Please create a session first.';
-        queryStatus.className = 'query-status error';
-        return;
-    }
-
     try {
+        // Remove welcome message on first query
+        const welcome = chatMessages.querySelector('.chat-welcome');
+        if (welcome) welcome.remove();
+
+        // Add user message to chat
+        addChatMessage(question, 'user');
+
+        // Clear input
+        queryInput.value = '';
+        queryInput.focus();
+
         submitQueryBtn.disabled = true;
         queryStatus.textContent = '⏳ Analyzing...';
         queryStatus.className = 'query-status loading';
-        resultsContainer.innerHTML = '<p class="empty-state">Processing your question...</p>';
 
         const response = await fetch(`${API_BASE_URL}/query/`, {
             method: 'POST',
@@ -179,83 +166,125 @@ async function submitQuery() {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.detail || `HTTP ${response.status}`);
+            const msg = Array.isArray(error.detail)
+                ? error.detail.map(e => e.msg).join(', ')
+                : error.detail || `HTTP ${response.status}`;
+            throw new Error(msg);
         }
 
         const result = await response.json();
         displayResults(result);
-        queryStatus.textContent = '✅ Query completed successfully.';
-        queryStatus.className = 'query-status success';
+        queryStatus.textContent = '';
+        queryStatus.className = 'query-status';
     } catch (error) {
-        queryStatus.textContent = `❌ Query failed: ${error.message}`;
-        queryStatus.className = 'query-status error';
-        resultsContainer.innerHTML = '<p class="empty-state">Results will appear here...</p>';
+        // Show error as a bot reply in the chat instead of a red status bar
+        addChatMessage(
+            `<div class="message-content"><div class="bot-insight">⚠️ ${escapeHtml(error.message)}</div></div>`,
+            'bot'
+        );
+        queryStatus.textContent = '';
+        queryStatus.className = 'query-status';
     } finally {
         submitQueryBtn.disabled = false;
     }
 }
 
+// Chat Functions
+function addChatMessage(content, type) {
+    const messageDiv = document.createElement('div');
+    messageDiv.className = `chat-message chat-${type}`;
+    
+    if (type === 'user') {
+        messageDiv.innerHTML = `<div class="message-content">${escapeHtml(content)}</div>`;
+    } else {
+        messageDiv.innerHTML = content; // Bot messages are HTML
+    }
+    
+    chatMessages.appendChild(messageDiv);
+    chatMessages.scrollTop = chatMessages.scrollHeight; // Auto-scroll to bottom
+}
+
 // Display Results
 function displayResults(result) {
-    let html = '<div class="result-item">';
+    const chartId = 'chart-' + Date.now();
+    let botMessage = '<div class="message-content">';
 
-    // Question
-    html += `<h3>Question</h3>`;
-    html += `<p>${escapeHtml(result.question)}</p>`;
-
-    // Insight
+    // Insight (primary response)
     if (result.insight) {
-        html += `<div class="result-insight">💡 <strong>Insight:</strong> ${escapeHtml(result.insight)}</div>`;
+        botMessage += `<div class="bot-insight">💡 ${escapeHtml(result.insight)}</div>`;
     }
 
-    // SQL Query
-    html += `<h3 style="margin-top: 15px;">SQL Generated</h3>`;
-    html += `<div class="result-sql">${escapeHtml(result.sql)}</div>`;
+    // Chart - if applicable
+    if (result.chart_hint && result.rows.length > 0) {
+        botMessage += `<div class="bot-chart">
+            <canvas id="${chartId}" class="chat-chart"></canvas>
+        </div>`;
+    }
 
-    // Results Table
+    // Results Table (compact)
     if (result.rows && result.rows.length > 0) {
-        html += `<h3 style="margin-top: 15px;">Results</h3>`;
-        html += '<div class="result-table">';
-        html += '<table>';
+        botMessage += `<div class="bot-table">
+            <div class="table-header">📋 ${result.row_count} rows found</div>
+            <div class="table-wrapper">
+                <table>
+                    <thead><tr>`;
         
-        // Headers
-        html += '<thead><tr>';
         result.columns.forEach(col => {
-            html += `<th>${escapeHtml(col)}</th>`;
+            botMessage += `<th>${escapeHtml(col)}</th>`;
         });
-        html += '</tr></thead>';
+        botMessage += '</tr></thead><tbody>';
 
-        // Rows
-        html += '<tbody>';
-        result.rows.slice(0, 50).forEach(row => {
-            html += '<tr>';
+        result.rows.slice(0, 10).forEach((row, idx) => {
+            botMessage += '<tr class="' + (idx % 2 === 0 ? 'even' : 'odd') + '">';
 
             if (Array.isArray(row)) {
                 row.forEach(cell => {
-                    html += `<td>${escapeHtml(String(cell ?? ''))}</td>`;
+                    botMessage += `<td>${escapeHtml(String(cell ?? ''))}</td>`;
                 });
             } else {
                 result.columns.forEach(col => {
                     const value = row[col];
-                    html += `<td>${escapeHtml(String(value ?? ''))}</td>`;
+                    botMessage += `<td>${escapeHtml(String(value ?? ''))}</td>`;
                 });
             }
 
-            html += '</tr>';
+            botMessage += '</tr>';
         });
-        html += '</tbody>';
-        html += '</table>';
-        html += '</div>';
+        botMessage += '</tbody></table>';
+        botMessage += '</div>';
 
-        if (result.rows.length > 50) {
-            html += `<p style="margin-top: 10px; color: #999; font-size: 0.9em;">Showing 50 of ${result.rows.length} results</p>`;
+        if (result.rows.length > 10) {
+            botMessage += `<div class="table-footer">Showing 10 of ${result.row_count} results</div>`;
         }
-    } else {
-        html += '<p style="color: #999; margin-top: 10px;">No results returned.</p>';
+        botMessage += '</div>';
     }
 
-    html += '</div>';
-    resultsContainer.innerHTML = html;
+    botMessage += '</div>';
+    addChatMessage(botMessage, 'bot');
+
+    // Render chart if applicable — use the unique chartId for this message
+    if (result.chart_hint && result.rows.length > 0) {
+        setTimeout(() => renderChart(result, chartId), 100);
+    }
+}
+
+function renderChart(result, chartId) {
+    const chartCanvas = document.getElementById(chartId);
+    if (!chartCanvas || !result.chart_data) return;
+
+    const ctx = chartCanvas.getContext('2d');
+
+    try {
+        // Each chart is independent — no global destroy needed
+        new Chart(ctx, result.chart_data);
+    } catch (error) {
+        console.error('Chart rendering failed:', error);
+    }
+}
+
+
+function updateSessionInfo(tableName) {
+    console.log('📋 Table loaded into session:', tableName);
 }
 
 function escapeHtml(text) {
@@ -266,15 +295,15 @@ function escapeHtml(text) {
         '"': '&quot;',
         "'": '&#039;'
     };
-    return text.replace(/[&<>"']/g, m => map[m]);
+    return String(text).replace(/[&<>"']/g, m => map[m]);
 }
 
 // Initialize
-function init() {
-    queryInput.disabled = true;
-    deleteSessionBtn.disabled = true;
-    uploadArea.style.pointerEvents = 'none';
+async function init() {
+    uploadInfo.style.display = 'none';
     console.log('✅ Frontend initialized. Backend API: ' + API_BASE_URL);
+    // Session created automatically when chat starts
+    await createSession();
 }
 
 init();

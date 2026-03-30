@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>AI Data Intelligence</title>
     <link rel="stylesheet" href="style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.js"></script>
 </head>
 <body>
     <div class="container">
@@ -14,52 +15,41 @@
         </header>
 
         <main>
-            <!-- Session Management -->
-            <section class="card session-section">
-                <h2>Session Management</h2>
-                <div class="button-group">
-                    <button id="createSessionBtn" class="btn btn-primary">Create Session</button>
-                    <button id="deleteSessionBtn" class="btn btn-danger">Delete Session</button>
-                </div>
-                <p id="sessionStatus" class="session-status"></p>
-            </section>
-
             <!-- File Upload -->
             <section class="card upload-section">
-                <h2>Upload CSV Data</h2>
+                <h2>📁 Upload CSV Data</h2>
                 <div class="upload-area" id="uploadArea">
                     <input type="file" id="csvInput" accept=".csv" hidden>
                     <p>Click to upload or drag & drop a CSV file</p>
-                    <small>Supported format: .csv</small>
+                    <small>Max file size: 10 MB | Supported format: .csv</small>
                 </div>
                 <div id="uploadStatus" class="upload-status"></div>
+                <div id="uploadInfo" class="upload-info" style="display: none;"></div>
             </section>
 
-            <!-- Query Interface -->
-            <section class="card query-section">
-                <h2>Query Your Data</h2>
-                <div class="query-input-group">
-                    <textarea 
-                        id="queryInput" 
-                        placeholder="Ask a question about your data (e.g., 'Show me the sales by region')"
-                        rows="3"
-                    ></textarea>
-                    <button id="submitQueryBtn" class="btn btn-primary btn-block">Ask Question</button>
+            <!-- Chat Interface -->
+            <section class="chat-section">
+                <div id="chatMessages" class="chat-messages">
+                    <div class="chat-welcome">
+                        <p>👋 Start by uploading a CSV file, then ask me anything about your data!</p>
+                    </div>
                 </div>
-                <div id="queryStatus" class="query-status"></div>
-            </section>
-
-            <!-- Results Display -->
-            <section class="card results-section">
-                <h2>Results</h2>
-                <div id="resultsContainer" class="results-container">
-                    <p class="empty-state">Results will appear here...</p>
+                <div class="chat-input-area">
+                    <div class="query-input-group">
+                        <textarea 
+                            id="queryInput" 
+                            placeholder="Ask a question about your data (e.g., 'Show me the sales by region')"
+                            rows="1"
+                        ></textarea>
+                        <button id="submitQueryBtn" class="btn btn-primary">🔍 Send</button>
+                    </div>
+                    <div id="queryStatus" class="query-status"></div>
                 </div>
             </section>
         </main>
 
         <footer>
-            <p>&copy; 2026 AI Data Intelligence. All rights reserved.</p>
+            <p>&copy; 2026 AI Data Intelligence. Powered by AI. Data-driven insights.</p>
         </footer>
     </div>
 

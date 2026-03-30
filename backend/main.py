@@ -3,6 +3,7 @@ import time
 from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from routers import upload, query, session
+from models import HealthResponse
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -34,12 +35,12 @@ async def log_requests(request: Request, call_next):
         process_time = time.time() - start_time
 
         # Log response
-        logger.info(".2f")
+        logger.info(f"Completed request in {process_time:.2f}s - status_code={response.status_code}")
 
         return response
     except Exception as e:
         process_time = time.time() - start_time
-        logger.error(".2f")
+        logger.error(f"Request failed in {process_time:.2f}s - error={e}")
         raise
 
 app.add_middleware(
@@ -53,7 +54,7 @@ app.include_router(upload.router, prefix="/api/upload", tags=["Upload"])
 app.include_router(query.router,  prefix="/api/query",  tags=["Query"])
 app.include_router(session.router, prefix="/api/session", tags=["Session"])
 
-@app.get("/health")
+@app.get("/health", response_model=HealthResponse)
 def health():
     logger.info("Health check requested")
     return {"status": "ok"}
